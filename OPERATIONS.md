@@ -22,6 +22,12 @@ $ nix flake check                    # dummy-fallback check, the CI invariant
 # If you changed flake inputs (e.g. bumped the nixpkgs branch in flake.nix),
 # update the lockfile first and commit the change together with the input
 # change so the VPS builds from a known-good lockfile.
+#
+# A *branch* bump (26.05 → 26.11) is a major-release upgrade, not a routine
+# lockfile bump: read that release's "Backward Incompatibilities" section
+# first, deploy with `nixos-rebuild boot` + `sudo reboot` on the VPS instead
+# of `switch`, and leave `system.stateVersion` pinned to the release the host
+# was first installed with.
 $ nix flake update
 $ git commit -am "..." && git push   # to main
 

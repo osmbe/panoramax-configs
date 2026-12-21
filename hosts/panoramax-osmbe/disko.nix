@@ -46,7 +46,7 @@
     };
   };
 
-  # GRUB on legacy BIOS. disko (on nixpkgs-25.11) auto-populates
+  # GRUB on legacy BIOS. disko auto-populates
   # `boot.loader.grub.devices` from the disk that owns the EF02 partition,
   # so we MUST NOT set `devices` here too — that triggers a "duplicated
   # devices in mirroredBoots" assertion.

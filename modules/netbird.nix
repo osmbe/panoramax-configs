@@ -10,16 +10,16 @@
     owner = "root";
   };
 
-  # On first boot, run `netbird up` with the setup key. Idempotent: subsequent
-  # boots see the agent already configured and the command is a no-op.
-  #
-  # We use a custom oneshot rather than relying on a NixOS-module enrollment
-  # option because, as of nixpkgs-25.11, services.netbird.clients.<name> does
-  # not expose a built-in setup-key/file mechanism — the daemon's job is just
-  # to be running, and `netbird up` is the CLI surface that performs
-  # enrollment. Pass the key by file path (NB_SETUP_KEY_FILE) instead of
-  # interpolating it with $(cat …): no shell expansion brittleness, and the
-  # secret never appears on the daemon's argv (visible to ps).
+  # Enrollment: a custom oneshot that runs `netbird up` with the setup key.
+  # Idempotent: the script exits early once wt0 has an IPv4, so every boot
+  # after the first is a no-op.
+  # The module also offers `services.netbird.clients.<name>.login.setupKeyFile`
+  # (it passes NB_SETUP_KEY_FILE to the daemon) which does the same thing —
+  # this unit is kept as-is because moving enrollment onto the module option
+  # changes boot ordering and credential handling on a live host, which is its
+  # own change rather than part of a nixpkgs bump. The key is passed by file
+  # path instead of interpolating it with $(cat …): no shell expansion
+  # brittleness, and the secret never appears on the daemon's argv (visible to ps).
   systemd.services.netbird-enroll = {
     description = "NetBird first-boot enrollment";
     after = [ "netbird.service" ];

@@ -1,5 +1,10 @@
 { pkgs, lib, ... }:
 {
+  # Do NOT bump this. It pins module compatibility defaults to the release the
+  # host was first installed with; changing it silently re-defaults existing
+  # services (e.g. the Postgres/PHP/Nextcloud defaults) without migrating any
+  # of their on-disk state. It is intentionally decoupled from the flake's
+  # nixpkgs branch.
   system.stateVersion = "25.11";
 
   time.timeZone = lib.mkDefault "UTC";
@@ -34,11 +39,11 @@
   # build time. Disable check so nixos-rebuild doesn't refuse to switch.
   services.logrotate.checkConfig = false;
 
-  services.journald.extraConfig = ''
-    Storage=persistent
-    SystemMaxUse=2G
-    SystemMaxFileSize=200M
-  '';
+  services.journald.settings.Journal = {
+    Storage = "persistent";
+    SystemMaxUse = "2G";
+    SystemMaxFileSize = "200M";
+  };
 
   # fail2ban with a moderate ramp-up. Public-facing ssh + 80/443 only; bans
   # don't apply to NetBird-scoped traffic.
