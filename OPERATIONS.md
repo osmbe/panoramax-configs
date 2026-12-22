@@ -254,6 +254,36 @@ done
 
 This only captures the Panoramax stack (`api`, `db`, `website`, `reverseproxy`, `background-worker`, `migrations`). System services (e.g. `alloy`) are excluded because we use `docker compose` scoped to `/etc/panoramax` rather than `docker ps -aq`.
 
+## NFS / NetBird recovery & watchdog
+
+Both picture shares (`/srv/panoramax/pictures/{permanent,derivates}`) are mounted as `nfs4` over NetBird (`wt0`) and passed into the containers via direct `type: bind` + `propagation: rslave` mounts.
+
+**Self-healing (`nfs-mount-watchdog.timer`, every 2 min):**
+- Checks `findmnt -n -M <path> -o FSTYPE == nfs4` (exact mountpoint, never falling back to the parent XFS disk), `systemctl is-active` on both `.mount` units, and an uncached NFS4 `LOOKUP` against TrueNAS.
+- If a mount failed at boot (e.g. NetBird was slow to get an IP) **or** became a stale-active mount unit (`What=/dev/sdX`), the watchdog runs `systemctl stop <unit>.mount` first (mandatory — `start` on a stale-active unit is a silent no-op; note that `RequiresMountsFor=` also stops `panoramax.service`), detaches any leftover non-`nfs4` mount at that path, and runs `systemctl start <unit>.mount`.
+- Once both mounts are healthy `nfs4`, it synchronously starts `panoramax.service` if inactive (or restarts it if it stayed active across a mount repair) so every container rebinds cleanly onto NFS.
+- While NFS is unreachable (`LOOKUP` times out or fails), the watchdog pauses `background-worker` (`panoramax.pauseWorkersOnNfsOutage = true`) so API 2.17.x doesn't mark queued uploads in `/srv/panoramax/tmp` permanently `broken`, and resumes the workers automatically once NFS answers again.
+- **Planned maintenance:** if you intentionally stop `panoramax.service` (`sudo systemctl stop panoramax`) and do **not** want the 2-minute watchdog to start it back up (or `nfs-health` to page on `panoramax.service` being inactive), create `/run/panoramax-maintenance` first (`sudo touch /run/panoramax-maintenance`) and `sudo rm /run/panoramax-maintenance` when finished (clears automatically on reboot since `/run` is tmpfs).
+
+**Quick diagnostics on the VPS:**
+
+```bash
+findmnt -M /srv/panoramax/pictures/permanent -o TARGET,FSTYPE,SOURCE
+findmnt -M /srv/panoramax/pictures/derivates -o TARGET,FSTYPE,SOURCE
+journalctl -u nfs-mount-watchdog -u nfs-health -u wait-for-wt0 -n 50 --no-pager
+cat /var/lib/node_exporter/textfile/panoramax_nfs_watchdog.prom
+cat /var/lib/node_exporter/textfile/netbird_peer_direct.prom
+```
+
+**Alerting signals:**
+- **Healthchecks.io (`nfs-health`, every 5 min):** sends an immediate `/fail` with exact diagnostic lines if `wt0` lacks an IPv4, `wait-for-wt0.service` isn't active, `netbird status` shows the daemon or TrueNAS peer not `Connected`, either picture mount isn't `nfs4` / active, an uncached NFS4 `LOOKUP` (`stat` on a non-existent random filename) times out or errors, `panoramax.service` is inactive (unless `/run/panoramax-maintenance` exists), or any `reverseproxy`, `api`, or `background-worker` container doesn't see `nfs4` at `/data/geovisio/{permanent,derivates}`.
+- **Prometheus metrics (for Grafana dashboards/alerts):**
+  - `netbird_up == 0` or `absent(netbird_up)` — NetBird daemon down/disconnected
+  - `netbird_peer_connected{ip="100.98.205.52"} == 0` — TrueNAS peer unreachable
+  - `netbird_peer_direct{ip="100.98.205.52"} == 0` — TrueNAS traffic relayed (NFS throughput degraded)
+  - `panoramax_nfs_mount_healthy == 0` — picture mount missing or not `nfs4`
+  - `node_systemd_unit_state{name=~"wait-for-wt0.service|panoramax.service|srv-panoramax-pictures-.*\\.mount", state="active"} == 0` — critical boot/mount unit not active
+
 ## Manual compose control (debugging)
 
 If the stack is failing to start and you need real-time `docker compose up` output, flip the auto-start toggle in `hosts/panoramax-osmbe/default.nix`:

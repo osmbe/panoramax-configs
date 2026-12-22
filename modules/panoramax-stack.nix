@@ -44,6 +44,20 @@ in {
       '';
     };
 
+    pauseWorkersOnNfsOutage = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        When true, `nfs-mount-watchdog` pauses the `background-worker`
+        containers while the TrueNAS NFS shares fail the uncached LOOKUP check,
+        and automatically starts them again once NFS recovers. In Panoramax
+        API <= 2.17.x, an NFS EIO during picture preparation hits an
+        unrecoverable exception handler and permanently marks the uploaded
+        picture `broken` even though its raw JPEG is intact on local
+        `/srv/panoramax/tmp`.
+      '';
+    };
+
     # Backup toggles. pgBackRest isn't here on purpose — it's the local hot
     # backup and lives in the same compose stack as the db; it makes no sense
     # to defer. Borg and pg_dump-to-S3 both push to external systems and are
@@ -127,13 +141,15 @@ in {
         requires = [ "docker.service" ];
         wants = [ "network-online.target" ];
         path = [ pkgs.docker pkgs.glibc.bin ];
+        unitConfig = {
+          StartLimitIntervalSec = "10min";
+          StartLimitBurst = 10;
+        };
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
           Restart = "on-failure";
           RestartSec = "15s";
-          StartLimitIntervalSec = "10min";
-          StartLimitBurst = 10;
           WorkingDirectory = "/etc/panoramax";
         };
         script = ''
@@ -162,7 +178,9 @@ in {
           "panoramax-env-merge.service"
           "panoramax-build-db.service"
           "wait-for-wt0.service"
-          "srv-panoramax-pictures.mount"
+          "srv-panoramax.mount"
+          "srv-panoramax-pictures-permanent.mount"
+          "srv-panoramax-pictures-derivates.mount"
         ];
         requires = [
           "docker.service"
@@ -173,17 +191,18 @@ in {
         # failure here would otherwise leave the whole stack down with no
         # retry (observed on boot 2026-11-19: DNS raced the build).
         wants = [ "panoramax-build-db.service" ];
-        # Refuse to start the stack until both NFS child-dataset mounts are
-        # actually up (avoids an empty bind mount that Docker would gladly use).
+        # Refuse to start the stack until the data disk AND both NFS
+        # child-dataset mounts are actually up (avoids an empty bind mount that
+        # Docker would gladly use).
         unitConfig.RequiresMountsFor =
-          "/srv/panoramax/pictures/permanent /srv/panoramax/pictures/derivates";
+          "/srv/panoramax /srv/panoramax/pictures/permanent /srv/panoramax/pictures/derivates";
 
         # Editing any compose-related file in /etc/panoramax/ triggers a reload
         # on `nixos-rebuild switch`.
         reloadTriggers =
           builtins.attrValues (lib.mapAttrs (_: v: v.source) composeFiles);
 
-        path = [ pkgs.docker pkgs.docker-compose ];
+        path = [ pkgs.docker pkgs.docker-compose pkgs.util-linux pkgs.coreutils pkgs.gnugrep ];
         # Type=oneshot + RemainAfterExit=true with `up -d` is the right shape
         # for a compose stack under systemd. The previous Type=simple + `up`
         # (foreground) combined with an ExecReload that called `up -d`
@@ -194,9 +213,41 @@ in {
           RemainAfterExit = true;
           WorkingDirectory = "/etc/panoramax";
           EnvironmentFile = "/run/panoramax.env";
+          # Guard against stale-active systemd mount units (`What=/dev/sdX`,
+          # Incident 2026-12-22): `RequiresMountsFor=` trusts systemd's unit
+          # state, which can say `active (mounted)` even when the underlying
+          # path has fallen back to local XFS! Verify the kernel mount table
+          # shows `nfs4` at each exact mountpoint before both start and reload.
+          ExecStartPre = pkgs.writeShellScript "panoramax-verify-nfs-mounts" ''
+            set -euo pipefail
+            for mp in /srv/panoramax/pictures/permanent /srv/panoramax/pictures/derivates; do
+              fstype=$(${pkgs.util-linux}/bin/findmnt -n -M "$mp" -o FSTYPE 2>/dev/null | head -n1 || true)
+              if [ "$fstype" != "nfs4" ]; then
+                echo "Refusing to start Panoramax: $mp is not mounted as nfs4 (fstype=''${fstype:-none})" >&2
+                exit 1
+              fi
+            done
+          '';
           ExecReload =
             if cfg.composeAutoStart
-            then "${pkgs.docker}/bin/docker compose --env-file /run/panoramax.env up -d --build --remove-orphans"
+            then pkgs.writeShellScript "panoramax-reload" ''
+              set -euo pipefail
+              for mp in /srv/panoramax/pictures/permanent /srv/panoramax/pictures/derivates; do
+                fstype=$(${pkgs.util-linux}/bin/findmnt -n -M "$mp" -o FSTYPE 2>/dev/null | head -n1 || true)
+                if [ "$fstype" != "nfs4" ]; then
+                  echo "Refusing to reload Panoramax: $mp is not mounted as nfs4 (fstype=''${fstype:-none})" >&2
+                  exit 1
+                fi
+              done
+              ${pkgs.docker}/bin/docker compose --env-file /run/panoramax.env up -d --build --remove-orphans
+              # Clean up retired named bind volumes on reload too (`nixos-rebuild
+              # switch` hits ExecReload when panoramax.service is already active).
+              for legacy_vol in panoramax_permanent_data panoramax_derivates_data; do
+                if ${pkgs.docker}/bin/docker volume inspect "$legacy_vol" >/dev/null 2>&1; then
+                  ${pkgs.docker}/bin/docker volume rm "$legacy_vol" >/dev/null 2>&1 || true
+                fi
+              done
+            ''
             else "${pkgs.coreutils}/bin/true";
           ExecStop =
             if cfg.composeAutoStart
@@ -207,6 +258,16 @@ in {
         script =
           if cfg.composeAutoStart then ''
             ${pkgs.docker}/bin/docker compose --env-file /run/panoramax.env up -d --remove-orphans
+            # Clean up retired named bind volumes from before the switch to
+            # direct rslave bind mounts (one-time no-op once removed). Leaving
+            # unused `o=bind` volumes around lets `docker system prune` or
+            # volume operations touch host-namespace bind mounts under
+            # /srv/panoramax/docker/volumes/.
+            for legacy_vol in panoramax_permanent_data panoramax_derivates_data; do
+              if ${pkgs.docker}/bin/docker volume inspect "$legacy_vol" >/dev/null 2>&1; then
+                ${pkgs.docker}/bin/docker volume rm "$legacy_vol" >/dev/null 2>&1 || true
+              fi
+            done
             # Poll and record status for up to 60s as containers settle
             tmpf=$(mktemp)
             for i in $(seq 1 30); do

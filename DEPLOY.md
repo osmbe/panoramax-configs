@@ -642,4 +642,4 @@ journalctl -u nixos-upgrade.service -n 200 --no-pager
 | Caddy can't get TLS cert | DNS not propagated / Caddy can't bind 80 | `dig` the records; `journalctl -u caddy`. |
 | `db` container won't build | apt-fetch failure inside Dockerfile.db | Check `journalctl -u panoramax-build-db`; usually transient - restart the unit. |
 | `panoramax.service` won't start and you need to debug | Need real-time compose startup output | Flip `panoramax.composeAutoStart = false`, rebuild, run `docker compose up` manually. See `OPERATIONS.md`. |
-| NFS mount fails at boot | TrueNAS unreachable | Check NetBird ACL; the system boots anyway thanks to `nofail`, but `panoramax.service` won't start. |
+| NFS mount fails at boot | TrueNAS or NetBird unreachable | Check NetBird ACL + `journalctl -u wait-for-wt0 -u nfs-mount-watchdog`; the system boots anyway thanks to `nofail`, and `nfs-mount-watchdog.timer` (every 2 min) automatically mounts the shares and starts `panoramax.service` once `wt0` + TrueNAS recover. |

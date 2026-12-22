@@ -25,12 +25,14 @@ in
     requires = [ "panoramax.service" ];
     wantedBy = [ "multi-user.target" ];
     path = [ pkgs.docker ];
+    unitConfig = {
+      StartLimitIntervalSec = "10min";
+      StartLimitBurst = 5;
+    };
     serviceConfig = {
       Type = "oneshot";
       Restart = "on-failure";
       RestartSec = "30s";
-      StartLimitIntervalSec = "10min";
-      StartLimitBurst = 5;
     };
     script = ''
       set -e

@@ -52,6 +52,7 @@ services:
       API_SUMMARY: ${API_SUMMARY}
       PICTURE_PROCESS_DERIVATES_STRATEGY: ${PICTURE_PROCESS_DERIVATES_STRATEGY}
       PICTURE_PROCESS_THREADS_LIMIT: ${PICTURE_PROCESS_THREADS_LIMIT}
+      PICTURE_PROCESS_NB_RETRIES: ${PICTURE_PROCESS_NB_RETRIES}
       FS_URL: ${FS_URL}
       FS_TMP_URL: ${FS_TMP_URL}
       FS_PERMANENT_URL: ${FS_PERMANENT_URL}
@@ -60,8 +61,18 @@ services:
       NB_API_THREADS: ${NB_API_THREADS}
     volumes:
       - tmp_data:/data/tmp
-      - permanent_data:/data/geovisio/permanent
-      - derivates_data:/data/geovisio/derivates
+      - type: bind
+        source: /srv/panoramax/pictures/permanent
+        target: /data/geovisio/permanent
+        bind:
+          create_host_path: false
+          propagation: rslave
+      - type: bind
+        source: /srv/panoramax/pictures/derivates
+        target: /data/geovisio/derivates
+        bind:
+          create_host_path: false
+          propagation: rslave
     healthcheck:
       test: python -c "import requests; requests.get('http://localhost:5000/api').raise_for_status()"
       interval: 4s
@@ -87,6 +98,7 @@ services:
       API_BLUR_URL: ${API_BLUR_URL}
       PICTURE_PROCESS_DERIVATES_STRATEGY: ${PICTURE_PROCESS_DERIVATES_STRATEGY}
       PICTURE_PROCESS_THREADS_LIMIT: ${PICTURE_PROCESS_THREADS_LIMIT}
+      PICTURE_PROCESS_NB_RETRIES: ${PICTURE_PROCESS_NB_RETRIES}
       FS_URL: ${FS_URL}
       FS_TMP_URL: ${FS_TMP_URL}
       FS_PERMANENT_URL: ${FS_PERMANENT_URL}
@@ -99,8 +111,18 @@ services:
           memory: 2G
     volumes:
       - tmp_data:/data/tmp
-      - permanent_data:/data/geovisio/permanent
-      - derivates_data:/data/geovisio/derivates
+      - type: bind
+        source: /srv/panoramax/pictures/permanent
+        target: /data/geovisio/permanent
+        bind:
+          create_host_path: false
+          propagation: rslave
+      - type: bind
+        source: /srv/panoramax/pictures/derivates
+        target: /data/geovisio/derivates
+        bind:
+          create_host_path: false
+          propagation: rslave
     networks:
       db: {}
     restart: always
@@ -134,8 +156,20 @@ services:
       - /etc/panoramax/robots.txt:/etc/nginx/robots.txt:ro
       - /etc/panoramax/logo.png:/etc/nginx/logo.png:ro
       - /etc/panoramax/favicon.ico:/etc/nginx/favicon.ico:ro
-      - permanent_data:/data/geovisio/permanent
-      - derivates_data:/data/geovisio/derivates
+      - type: bind
+        source: /srv/panoramax/pictures/permanent
+        target: /data/geovisio/permanent
+        read_only: true
+        bind:
+          create_host_path: false
+          propagation: rslave
+      - type: bind
+        source: /srv/panoramax/pictures/derivates
+        target: /data/geovisio/derivates
+        read_only: true
+        bind:
+          create_host_path: false
+          propagation: rslave
     healthcheck:
       test: ["CMD", "test", "-f", "/var/run/nginx.pid"]
       interval: 10s
@@ -188,21 +222,16 @@ volumes:
       o: bind
       type: none
       device: /srv/panoramax/pgbackrest
-  # Bind mounts onto the two separate NFS child-dataset mounts.
-  # panoramax.service has RequiresMountsFor on both paths, so they are
-  # guaranteed-mounted before docker reaches them.
-  permanent_data:
-    driver: local
-    driver_opts:
-      o: bind
-      type: none
-      device: /srv/panoramax/pictures/permanent
-  derivates_data:
-    driver: local
-    driver_opts:
-      o: bind
-      type: none
-      device: /srv/panoramax/pictures/derivates
+  # NOTE: the two NFS picture shares (/srv/panoramax/pictures/{permanent,derivates})
+  # are mounted directly onto the containers via `type: bind` + `propagation: rslave`,
+  # NOT via `driver: local` + `o: bind` named volumes. Named bind volumes make
+  # dockerd create and unmount host-namespace bind mounts under
+  # `/srv/panoramax/docker/volumes/<name>/_data` (shared propagation on the data
+  # disk), which caused host NFS mounts to tear down and leave stale `/dev/sda2`
+  # systemd mount units during `docker compose down` on 2026-12-22. With direct
+  # `rslave` bind mounts, mounts happen strictly inside each container's mount
+  # namespace: host remounts propagate *in* automatically, and container
+  # stop/down never propagates *out* to the host.
 
 networks:
   db: {}
