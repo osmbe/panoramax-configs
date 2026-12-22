@@ -239,14 +239,7 @@ in {
                   exit 1
                 fi
               done
-              ${pkgs.docker}/bin/docker compose --env-file /run/panoramax.env up -d --build --remove-orphans
-              # Clean up retired named bind volumes on reload too (`nixos-rebuild
-              # switch` hits ExecReload when panoramax.service is already active).
-              for legacy_vol in panoramax_permanent_data panoramax_derivates_data; do
-                if ${pkgs.docker}/bin/docker volume inspect "$legacy_vol" >/dev/null 2>&1; then
-                  ${pkgs.docker}/bin/docker volume rm "$legacy_vol" >/dev/null 2>&1 || true
-                fi
-              done
+              exec ${pkgs.docker}/bin/docker compose --env-file /run/panoramax.env up -d --build --remove-orphans
             ''
             else "${pkgs.coreutils}/bin/true";
           ExecStop =
@@ -258,16 +251,6 @@ in {
         script =
           if cfg.composeAutoStart then ''
             ${pkgs.docker}/bin/docker compose --env-file /run/panoramax.env up -d --remove-orphans
-            # Clean up retired named bind volumes from before the switch to
-            # direct rslave bind mounts (one-time no-op once removed). Leaving
-            # unused `o=bind` volumes around lets `docker system prune` or
-            # volume operations touch host-namespace bind mounts under
-            # /srv/panoramax/docker/volumes/.
-            for legacy_vol in panoramax_permanent_data panoramax_derivates_data; do
-              if ${pkgs.docker}/bin/docker volume inspect "$legacy_vol" >/dev/null 2>&1; then
-                ${pkgs.docker}/bin/docker volume rm "$legacy_vol" >/dev/null 2>&1 || true
-              fi
-            done
             # Poll and record status for up to 60s as containers settle
             tmpf=$(mktemp)
             for i in $(seq 1 30); do
